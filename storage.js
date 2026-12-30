@@ -38,7 +38,7 @@ export class Store {
   await this.queue;
   const old=await this.read(KEY);
   if(old){if(this.mode==='remote')await this.remote.set(KEY+'-before-import',old);else this.local.setItem(KEY+'-before-import',old);}
-  this.blocked=false;return this.save(clone(state));
+  const wasBlocked=this.blocked;this.blocked=false;const saved=await this.save(clone(state));if(!saved)this.blocked=wasBlocked;return saved;
  }
 }
 export function parseBackup(text){if(text.length>10*1024*1024)throw Error('Backup is larger than 10 MB.');const raw=JSON.parse(text);const state=migrate(raw.state||raw);validate(state);return state;}
