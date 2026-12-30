@@ -14,7 +14,7 @@ export function weekStart(s=localDate()) {
  const d=new Date(s+'T12:00:00');d.setDate(d.getDate()-((d.getDay()+6)%7));return localDate(d);
 }
 export function addDays(s,n){const d=new Date(s+'T12:00:00');d.setDate(d.getDate()+n);return localDate(d);}
-export function freshState(){return {schemaVersion:VERSION,settings:{goal:'bulk',minutes:60,notes:''},preferences:{},sessions:[],activeId:null,measurements:{bw:[],waist:[],arm:[]},legacy:null};}
+export function freshState(){return {schemaVersion:VERSION,settings:{goal:'bulk',minutes:60,notes:'',weeklyGoal:4},preferences:{},sessions:[],activeId:null,measurements:{bw:[],waist:[],arm:[]},legacy:null};}
 export function migrate(raw) {
  if(raw?.schemaVersion!==undefined&&raw.schemaVersion!==VERSION)throw Error('Unsupported backup version. Nothing was replaced.');
  if(raw?.schemaVersion===VERSION){validate(raw);return clone(raw);}
@@ -29,10 +29,10 @@ const finite=(v,min=0,max=10000)=>Number.isFinite(v)&&v>=min&&v<=max;
 const str=(s,n=1000)=>typeof s==='string'&&s.length<=n;
 export function validate(s){
  const bad=()=>{throw Error('Backup has invalid or unsupported data. Nothing was replaced.');};
- if(!s||s.schemaVersion!==VERSION||!Array.isArray(s.sessions)||s.sessions.length>20000||!s.settings||!['bulk','cut','maintain'].includes(s.settings.goal)||!finite(s.settings.minutes,10,180)||!str(s.settings.notes,10000)||!s.preferences||typeof s.preferences!=='object'||Array.isArray(s.preferences))bad();
+ if(!s||s.schemaVersion!==VERSION||!Array.isArray(s.sessions)||s.sessions.length>20000||!s.settings||!['bulk','cut','maintain'].includes(s.settings.goal)||!finite(s.settings.minutes,10,180)||!str(s.settings.notes,10000)||(s.settings.weeklyGoal!==undefined&&(!Number.isInteger(s.settings.weeklyGoal)||!finite(s.settings.weeklyGoal,1,7)))||!s.preferences||typeof s.preferences!=='object'||Array.isArray(s.preferences))bad();
  if(s.legacy!=null){if(typeof s.legacy!=='object'||Array.isArray(s.legacy))bad();const h=s.legacy.history;if(h){if(h.sessions!==undefined&&!Array.isArray(h.sessions))bad();if(h.lifts!==undefined&&(!h.lifts||typeof h.lifts!=='object'||Array.isArray(h.lifts)))bad();for(const l of Object.values(h.lifts||{}))if(!l||!str(l.name)||!Array.isArray(l.pts))bad();}}
  for(const p of Object.values(s.preferences)){
-  if(!p||!str(p.variantId)||!str(p.equipment,100)||!str(p.note,5000)||!['total lb','lb per dumbbell','added lb'].includes(p.basis)||!finite(p.increment,0.25,100))bad();
+  if(!p||!str(p.variantId)||!str(p.equipment,100)||!str(p.note,5000)||!['total lb','lb per dumbbell','added lb'].includes(p.basis)||!finite(p.increment,0.25,100)||(p.setCount!==undefined&&(!Number.isInteger(p.setCount)||!finite(p.setCount,1,12)))||(p.rest!==undefined&&(!Number.isInteger(p.rest)||!finite(p.rest,15,600))))bad();
  }
  const ids=new Set();let active=0;
  for(const session of s.sessions){
@@ -64,6 +64,16 @@ export function nextLoad(e,deload=false) {
  const ready=!e.skipped&&!e.partial&&top!==null&&e.sets.length>0&&e.sets.every(s=>s.done&&s.weight===weight&&s.reps>=top&&s.reps!==null)&&weight>0;
  return {weight:ready?Math.round((weight+e.increment)*100)/100:weight,increase:ready,reason:ready?`All sets reached ${top}. Suggested increase: ${e.increment} lb.`:`Repeat the load until all planned sets reach ${top??'the target'} with consistent form.`};
 }
+// Keep identity shared for history, but only advance a matching prescription.
+export function nextSessionLoad(state,id,slotId,meta,plannedCount,increment,deload=false){
+ const normal=state.sessions.filter(s=>s.status==='finished'&&!s.deload).sort((a,b)=>b.date.localeCompare(a.date)||b.updatedAt.localeCompare(a.updatedAt)).flatMap(s=>s.exercises).find(e=>e.id===id&&!e.skipped&&e.sets.some(t=>t.done));
+ const latest=lastExercise(state,id), previous=normal||latest;
+ if(!previous)return null;
+ const comparable=normal&&normal.slotId===slotId&&normal.target===meta.target&&normal.sets.length===plannedCount&&normal.unit===meta.unit&&normal.progression===meta.progression;
+ let value=comparable?nextLoad({...normal,increment}).weight:previous.sets.filter(t=>t.done).at(-1)?.weight??null;
+ if(deload&&value!==null)value=Math.round(value*.6*4)/4;
+ return value;
+}
 export function createSession(state,day,metaFor,{deload=false,date=localDate()}={}){
  if(state.activeId)throw Error('Finish or resume your current workout first.');
  const now=new Date().toISOString();
@@ -71,14 +81,12 @@ export function createSession(state,day,metaFor,{deload=false,date=localDate()}=
  session.exercises=day.exercises.map(ex=>{
   const p=state.preferences[ex.id]||{},variant=ex.variants.find(v=>v.id===p.variantId)||ex.variants[0],meta=metaFor(ex,variant);
   const basis=p.basis||meta.basis,id=exerciseKey(variant.id,p.equipment,basis);
-  const previous=lastExercise(state,id);
-  // Normal-session targets do not inherit a reduced deload weight.
-  const normal=state.sessions.filter(s=>s.status==='finished'&&!s.deload).sort((a,b)=>b.date.localeCompare(a.date)||b.updatedAt.localeCompare(a.updatedAt)).flatMap(s=>s.exercises).find(e=>e.id===id&&!e.skipped&&e.sets.some(t=>t.done));
+  const plannedCount=p.setCount??ex.sets,increment=p.increment||meta.increment;
   const legacy=(p.equipment||(p.basis&&p.basis!==meta.basis)||(p.variantId&&p.variantId!==ex.variants[0].id))?null:state.legacy?.weights?.[ex.legacyKey];
-  let weight=normal?nextLoad(normal).weight:previous?.sets.filter(t=>t.done).at(-1)?.weight??(Number.isFinite(legacy)?legacy:null);
-  if(deload&&weight!==null)weight=Math.round(weight*0.6*4)/4;
-  return {id,slotId:ex.id,name:variant.name+(p.equipment?' · '+p.equipment.trim():''),group:ex.group,...meta,basis,increment:p.increment||meta.increment,rest:ex.rest,note:p.note??state.legacy?.exNotes?.[ex.legacyKey]??'',skipped:false,partial:false,
-   sets:Array.from({length:deload?Math.ceil(ex.sets/2):ex.sets},()=>({weight,reps:null,rir:null,done:false}))};
+  let weight=nextSessionLoad(state,id,ex.id,meta,plannedCount,increment,deload);
+  if(weight===null&&Number.isFinite(legacy))weight=deload?Math.round(legacy*.6*4)/4:legacy;
+  return {id,slotId:ex.id,name:variant.name+(p.equipment?' · '+p.equipment.trim():''),group:ex.group,...meta,basis,increment:p.increment||meta.increment,rest:p.rest??ex.rest,note:p.note??state.legacy?.exNotes?.[ex.legacyKey]??'',skipped:false,partial:false,
+   sets:Array.from({length:deload?Math.ceil((p.setCount??ex.sets)/2):p.setCount??ex.sets},()=>({weight,reps:null,rir:null,done:false}))};
  });
  state.sessions.push(session);state.activeId=session.id;return session;
 }
@@ -110,5 +118,5 @@ export function weightTrend(entries,goal,today=localDate()){
  return {current,previous,delta,onPace:delta!==null&&delta>=range[0]-1e-8&&delta<=range[1]+1e-8,range};
 }
 export function weeklyVolume(state,today=localDate()){
- const groups={};state.sessions.filter(s=>s.status==='finished'&&s.date>=weekStart(today)&&s.date<=today).forEach(s=>s.exercises.forEach(e=>{if(!e.skipped)groups[e.group]=(groups[e.group]||0)+e.sets.filter(t=>t.done).length;}));return groups;
+ const groups={};state.sessions.filter(s=>s.status==='finished'&&s.date>=weekStart(today)&&s.date<=today).forEach(s=>s.exercises.forEach(e=>{const n=e.skipped?0:e.sets.filter(t=>t.done).length;if(n)groups[e.group]=(groups[e.group]||0)+n;}));return groups;
 }
