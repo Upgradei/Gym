@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {freshState,createSession,finishSession,validate,clone} from '../core.js';
-import {DAYS,variantMeta} from '../workouts.js';
+import {DAYS,variantMeta} from './legacy-workouts.js';
 import {recommendedDay,weekSnapshot,estimatedMinutes,liftMetrics,mergeBackups} from '../insights.js';
 const date='2026-12-28';
 function workout(s,day='ua',deload=false){const w=createSession(s,DAYS.find(d=>d.id===day),variantMeta,{date,deload});Object.assign(w.exercises[0].sets[0],{weight:100,reps:10,done:true});finishSession(s,w.id);return w;}

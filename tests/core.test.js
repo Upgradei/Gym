@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {freshState,createSession,finishSession,nextLoad,migrate,validate,localDate,displayDate,currentStreak,weeklySessions,weightTrend,exerciseKey,weeklyVolume} from '../core.js';
-import {DAYS,variantMeta} from '../workouts.js';
+import {DAYS,variantMeta} from './legacy-workouts.js';
 import {Store,KEY,LEGACY_KEY,backupText,parseBackup} from '../storage.js';
 const make=()=>{const state=freshState();return {state,session:createSession(state,DAYS[0],variantMeta,{date:'2026-10-03'})};};
 const complete=(e,weight=100,reps=12)=>e.sets.forEach(t=>Object.assign(t,{weight,reps,done:true}));

@@ -1,6 +1,6 @@
 // Offline only for this app's static assets. Workout history stays in browser storage.
-const CACHE='training-card-v3-20261230';
-const FILES=['./','./index.html','./styles.css','./app.js','./core.js','./storage.js','./charts.js','./insights.js','./workouts.js','./manifest.webmanifest','./icon.svg','./icon-192.png','./icon-512.png'];
+const CACHE='training-card-v3.1-20261231';
+const FILES=['./','./index.html','./styles.css','./app.js','./core.js','./storage.js','./charts.js','./insights.js','./workouts.js','./program.js','./manifest.webmanifest','./icon.svg','./icon-192.png','./icon-512.png'];
 self.addEventListener('install',event=>event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(FILES))));
 self.addEventListener('activate',event=>event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('training-card-')&&k!==CACHE).map(k=>caches.delete(k))))));
 self.addEventListener('fetch',event=>{

@@ -2,6 +2,8 @@
 import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
 import {mkdir,readFile} from 'node:fs/promises';
+import {freshState,createSession} from '../core.js';
+import {DAYS as oldDays,variantMeta as oldMeta} from './legacy-workouts.js';
 const browser=await chromium.launch({headless:true});
 const base=process.env.TEST_URL||'http://127.0.0.1:8080';
 const context=await browser.newContext({viewport:{width:390,height:844},timezoneId:'America/Detroit',locale:'en-US',acceptDownloads:true});
@@ -17,7 +19,7 @@ try{
  await page.screenshot({path:'test-results/phone-plan.png',fullPage:true});
  await page.getByRole('button',{name:'Start workout',exact:true}).click();
  assert.equal(await page.locator('#chips').isVisible(),false,'session hides plan navigation');
- for(let n=1;n<=4;n++){
+ for(let n=1;n<=2;n++){
   await page.getByLabel(`Chest-Supported Row set ${n} weight`,{exact:true}).fill('100');
   await page.getByLabel(`Chest-Supported Row set ${n} reps`,{exact:true}).fill('12');
   await page.getByRole('button',{name:`Complete Chest-Supported Row set ${n}`,exact:true}).click();
@@ -26,11 +28,13 @@ try{
  assert.equal((await saved()).sessions[0].exercises[0].sets[0].weight,100);
  await page.reload();
  await page.getByRole('button',{name:'Finish workout',exact:true}).waitFor();
- assert.equal((await saved()).sessions[0].exercises[0].sets.filter(s=>s.done).length,4,'refresh resumes');
+ assert.equal((await saved()).sessions[0].exercises[0].sets.filter(s=>s.done).length,2,'refresh resumes');
  assert.equal(await page.locator('#timer').isVisible(),true,'rest timer resumes');await page.getByRole('button',{name:'+15s',exact:true}).click();await page.getByRole('button',{name:'Stop rest timer',exact:true}).click();assert.equal(await page.locator('#timer').isVisible(),false);
  await page.screenshot({path:'test-results/phone-session.png',fullPage:true});
+ await page.getByLabel('Actual cardio minutes',{exact:true}).fill('20');
  await page.getByRole('button',{name:'Finish workout',exact:true}).click();
  await page.getByRole('heading',{name:'Your progress'}).waitFor();
+ assert.equal((await saved()).sessions[0].cardio.minutes,20);
  assert.equal(await page.locator('#chips').isVisible(),false,'progress hides plan navigation');
  assert.equal(await page.evaluate(()=>scrollY),0,'new view begins at top');
  assert.equal((await saved()).sessions.length,1);
@@ -39,7 +43,7 @@ try{
  await page.getByRole('button',{name:'Workout',exact:true}).click();
  await page.locator('.chip[data-day=ua]').click();
  await page.getByRole('button',{name:'Start workout',exact:true}).click();
- assert.equal(await page.getByLabel('Chest-Supported Row set 1 weight',{exact:true}).inputValue(),'105');
+ assert.equal(await page.getByLabel('Chest-Supported Row set 1 weight',{exact:true}).inputValue(),'100');
  assert.equal((await saved()).sessions[0].exercises[0].sets[0].weight,100,'old load is immutable when suggesting new load');
  await page.getByRole('button',{name:'Discard workout',exact:true}).click();
  await page.getByRole('button',{name:'Log',exact:true}).click();
@@ -47,6 +51,10 @@ try{
  await page.getByRole('button',{name:'Save measurement',exact:true}).click();
  assert.equal((await saved()).measurements.bw.length,1);
  await page.getByRole('button',{name:'Done',exact:true}).click();
+ await page.getByRole('button',{name:'Daily check-in',exact:true}).click();
+ await page.locator('#wellSteps').fill('4000');await page.locator('#wellSleep').fill('7.5');await page.locator('#wellCardio').fill('15');await page.locator('#wellShoulder').selectOption('comfortable');
+ await page.getByRole('button',{name:'Save check-in',exact:true}).click();
+ assert.equal((await saved()).wellness[0].steps,4000);
  await page.getByRole('button',{name:'Settings',exact:true}).click();
  await page.locator('#goal').selectOption('maintain');
  await page.locator('#minutes').fill('30');await page.locator('#weeklyGoal').fill('3');
@@ -93,9 +101,35 @@ try{
  assert.deepEqual(await p.evaluate(()=>JSON.parse(localStorage.getItem('gym-card-state'))),original);
  assert.deepEqual(await p.evaluate(()=>JSON.parse(localStorage.getItem('gym-card-state-v2')).legacy),original);
  await p.getByRole('button',{name:'Start workout',exact:true}).click();
- assert.equal(await p.getByLabel('Chest-Supported Row set 1 weight',{exact:true}).inputValue(),'100');
+ assert.equal(await p.getByLabel('Chest-Supported Row set 1 weight',{exact:true}).inputValue(),'70');
  assert.equal(await p.getByRole('button',{name:'Complete Chest-Supported Row set 1',exact:true}).getAttribute('aria-pressed'),'false');
  await legacyContext.close();
+ // A v3 unfinished workout is a snapshot: the new plan cannot remove/relabel its exercises.
+ const oldState=freshState(),oldWorkout=createSession(oldState,oldDays[0],oldMeta);
+ Object.assign(oldWorkout.exercises[0].sets[0],{weight:95,reps:10,rir:3,done:true});
+ const oldContext=await browser.newContext({viewport:{width:390,height:844},timezoneId:'America/Detroit'}),oldPage=await oldContext.newPage();
+ oldPage.on('pageerror',e=>errors.push(e.message));oldPage.on('dialog',d=>d.accept());
+ await oldPage.addInitScript(raw=>{if(!localStorage.getItem('gym-card-state-v2'))localStorage.setItem('gym-card-state-v2',raw);},JSON.stringify(oldState));
+ await oldPage.goto(base);await oldPage.getByRole('button',{name:'Finish workout',exact:true}).waitFor();
+ assert.deepEqual((await oldPage.evaluate(()=>JSON.parse(localStorage.getItem('gym-card-state-v2')))).sessions,oldState.sessions);
+ await oldPage.getByRole('button',{name:'Finish workout',exact:true}).click();
+ await oldPage.getByRole('heading',{name:'Your progress'}).waitFor();
+ assert.equal((await oldPage.evaluate(()=>JSON.parse(localStorage.getItem('gym-card-state-v2')))).sessions[0].status,'finished');
+ await oldContext.close();
+ // Fallback is a separate full-body rotation and the conditioning day can be completed without lift sets.
+ await page.getByRole('button',{name:'Workout',exact:true}).click();
+ await page.getByRole('button',{name:'2-day fallback',exact:true}).click();
+ assert.equal(await page.locator('.daytitle').innerText(),'Full Body A');
+ await page.getByRole('button',{name:'Start workout',exact:true}).click();
+ assert.equal((await saved()).sessions.at(-1).exercises.length,4);
+ await page.getByLabel('Hack Squat set 1 weight',{exact:true}).fill('100');await page.getByLabel('Hack Squat set 1 reps',{exact:true}).fill('8');
+ await page.getByRole('button',{name:'Complete Hack Squat set 1',exact:true}).click();await page.getByRole('button',{name:'Finish workout',exact:true}).click();
+ await page.getByRole('button',{name:'Workout',exact:true}).click();assert.equal(await page.locator('.daytitle').innerText(),'Full Body B');
+ await page.getByRole('button',{name:'4-day rotation',exact:true}).click();assert.equal(await page.locator('.daytitle').innerText(),'Lower A');
+ await page.locator('.chip[data-day=d5]').click();await page.getByRole('button',{name:'Start workout',exact:true}).click();
+ await page.getByLabel('Actual cardio minutes',{exact:true}).fill('30');await page.getByRole('button',{name:'Finish workout',exact:true}).click();
+ assert.equal((await saved()).sessions.at(-1).cardio.minutes,30);assert.equal((await saved()).sessions.at(-1).exercises.length,0);
+
  // Check a narrow phone and offline use with the same history.
  await page.getByRole('button',{name:'Workout',exact:true}).click();
  await page.locator('.chip[data-day=ua]').click();
@@ -122,5 +156,5 @@ try{
  await page.getByRole('button',{name:'Discard workout',exact:true}).click();
 
  assert.deepEqual(errors,[],'no uncaught browser errors');
- console.log('PASS: phone layout, explicit set copy, timers, progression, staged correction/cancel, equipment separation, settings, backup roundtrip/merge, legacy migration, adjustable sets/rest, offline reload, narrow phone and desktop, zero browser errors.');
+ console.log('PASS: ATHLOS rebuild, integrated cardio, daily check-in, fallback rotation, conditioning-only, phone layout, explicit set copy, timers, progression, staged correction/cancel, equipment separation, settings, backup roundtrip/merge, legacy migration, adjustable sets/rest, offline reload, narrow phone and desktop, zero browser errors.');
 }catch(error){await page.screenshot({path:'test-results/failure.png',fullPage:true});console.error(await page.locator('body').innerText());throw error;}finally{await browser.close();}
